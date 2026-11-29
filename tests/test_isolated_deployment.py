@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 import yaml
 
@@ -71,7 +72,8 @@ class AdmissionTests(unittest.TestCase):
         workflow=yaml.load((ROOT/'.github/workflows/ci.yml').read_text(),Loader=yaml.BaseLoader)
         self.assertEqual(set(workflow['on']),{'pull_request','workflow_dispatch'})
         self.assertEqual(workflow['permissions'],{'contents':'read'})
-        self.assertEqual(set(workflow['jobs']),{'test','check','verify','verify-base','devflow-ci'})
+        self.assertEqual(set(workflow['jobs']),
+                         {'quality', 'test', 'image-regression', 'check', 'verify', 'verify-base', 'devflow-ci'})
         for job in workflow['jobs'].values():
             self.assertEqual(job['runs-on'],'ubuntu-24.04')
             self.assertNotIn('environment',job)
@@ -83,6 +85,43 @@ class AdmissionTests(unittest.TestCase):
         self.assertNotIn('${{ secrets.',text)
         self.assertNotIn('packages: write',text)
         self.assertNotIn('pull_request_target',text)
+
+    def test_exact_native_jobs_and_all_image_shards_gate_hosted_ci(self):
+        workflow = yaml.load((ROOT/'.github/workflows/ci.yml').read_text(), Loader=yaml.BaseLoader)
+        jobs = workflow['jobs']
+        self.assertEqual(set(jobs['devflow-ci']['needs']), set(jobs) - {'devflow-ci'})
+        for name in ('quality', 'test'):
+            with self.subTest(job=name):
+                job = jobs[name]
+                self.assertEqual(job.get('name', name), name)
+                self.assertNotIn('strategy', job)
+                self.assertIn(f'bash .devflow/{name}.sh', [step.get('run') for step in job['steps']])
+        regression = jobs['image-regression']
+        self.assertEqual(regression['strategy']['matrix']['shard'], ['0', '1', '2', '3'])
+        self.assertIn('python .devflow/image_regression.py', [step.get('run') for step in regression['steps']])
+
+    def test_native_report_requires_a_pass_and_rejects_failure_or_error(self):
+        cases = (
+            ('<testsuites><testsuite><testcase name="pass"/></testsuite></testsuites>', 0, 'passed x1'),
+            ('<testsuite/>', 1, 'not run'),
+            ('<testsuite><testcase name="skip"><skipped/></testcase></testsuite>', 1, 'skipped x1'),
+            ('<testsuite><testcase name="pass"/><testcase name="bad"><failure/></testcase></testsuite>',
+             1, 'failure x1'),
+            ('<testsuite><testcase name="pass"/><testcase name="bad"><error/></testcase></testsuite>',
+             1, 'error x1'),
+            ('<testsuite errors="1"><testcase name="pass"/></testsuite>', 2, 'inconsistent with testcase results'),
+            ('<testsuite>', 2, 'unreadable JUnit'),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp)/'junit.xml'
+            for xml, status, message in cases:
+                with self.subTest(message=message):
+                    report.write_text(xml)
+                    result = subprocess.run(
+                        [sys.executable, str(ROOT/'.devflow/check.py'), '--test-report', str(report)],
+                        cwd=tmp, capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                    self.assertIn(message, result.stdout)
 
 if __name__ == '__main__':
     unittest.main()

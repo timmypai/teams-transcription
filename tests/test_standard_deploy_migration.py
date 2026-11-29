@@ -9,7 +9,8 @@ Covers:
 3. Tampered or missing legacy release refuses cutover BEFORE `docker compose up` runs.
 4. Successful standard deploy persists `source_sha`, holds the shared `operation.lock`,
    and synchronizes retained `target_deploy.py` state (`state.json` + verified release).
-5. Subsequent candidate failure restores BOTH prior image ID and prior `io.devflow.source` SHA.
+5. Failed candidate readback or post-deploy state preparation never emits proof;
+   failed candidates restore BOTH prior image ID and prior `io.devflow.source` SHA.
 """
 from __future__ import annotations
 
@@ -57,6 +58,18 @@ def _setup_repo_copy(repo: Path) -> None:
         "docker/chromium-seccomp.json",
     ):
         shutil.copy2(ROOT / rel, repo / rel)
+    subprocess.run(["git", "init", "--quiet", str(repo)], check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+
+
+def _commit_fixture(repo: Path) -> str:
+    subprocess.run(
+        ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+         "commit", "--quiet", "--allow-empty", "-m", "fixture candidate"],
+        cwd=repo, check=True,
+    )
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
 
 
 def _seed_legacy_release(
@@ -108,7 +121,7 @@ def _seed_legacy_release(
 
 
 MOCK_DOCKER = """#!/usr/bin/env python3
-import fcntl, json, os, sys
+import fcntl, hashlib, json, os, sys
 from pathlib import Path
 
 args = sys.argv[1:]
@@ -140,7 +153,10 @@ if args[:2] == ["image", "inspect"]:
     if ref not in st["images"]:
         sys.exit(1)
     if "--format" in args:
-        print(st["images"][ref])
+        if "org.opencontainers.image.revision" in args[-1]:
+            print(st["revisions"][ref])
+        else:
+            print(st["images"][ref])
     else:
         print(json.dumps([{"Id": st["images"][ref]}]))
     sys.exit(0)
@@ -152,6 +168,7 @@ if args[:1] == ["buildx"]:
         img_id = os.environ["MOCK_BUILT_IMAGE_ID"]
         st["images"][tag] = img_id
         st["images"][img_id] = img_id
+        st.setdefault("revisions", {})[img_id] = os.environ.get("MOCK_BUILT_REVISION", os.environ["DEVFLOW_SOURCE_SHA"])
         save()
     sys.exit(0)
 
@@ -175,6 +192,8 @@ if args[:1] == ["ps"]:
     sys.exit(0)
 
 if args[:2] == ["volume", "inspect"]:
+    if st["container"]["Image"] == os.environ.get("MOCK_FAIL_POST_IMAGE"):
+        sys.exit(1)
     print(json.dumps([st["volume"]]))
     sys.exit(0)
 
@@ -188,12 +207,26 @@ if args[:1] == ["inspect"]:
         fmt = args[args.index("--format") + 1]
         if fmt == "{{.Image}}":
             print(c["Image"])
+        elif "{{json .HostConfig.CapDrop}}" in fmt:
+            host = c["HostConfig"]
+            print(c["Id"], c["Image"], str(c["State"]["Running"]).lower(), c["Config"]["User"],
+                  str(host["ReadonlyRootfs"]).lower(), json.dumps(host["CapDrop"]),
+                  c["Config"]["Labels"]["io.devflow.source"])
         elif "io.devflow.source" in fmt:
             print(c["Config"]["Labels"].get("io.devflow.source", ""))
         else:
             print("teams-transcription")
     else:
         print(json.dumps([c]))
+    sys.exit(0)
+
+if args[:1] == ["port"]:
+    port = st["container"]["HostConfig"]["PortBindings"][args[2]][0]
+    print(port["HostIp"] + ":" + port["HostPort"])
+    sys.exit(0)
+
+if args[:1] == ["compose"] and "ps" in args:
+    print(st["container"]["Id"])
     sys.exit(0)
 
 if args[:1] == ["compose"] and "up" in args:
@@ -210,10 +243,10 @@ if args[:1] == ["compose"] and "up" in args:
     src_sha = os.environ["DEVFLOW_SOURCE_SHA"]
     img_id = st["images"][img_ref]
     st["images"][img_id] = img_id
-    st["container"]["Id"] = f"cid-{src_sha[:8]}-{img_id[-8:]}"
+    st["container"]["Id"] = hashlib.sha256((src_sha + img_id).encode()).hexdigest()
     st["container"]["Image"] = img_id
     st["container"]["Config"]["Labels"]["io.devflow.source"] = src_sha
-    st["last_compose_sha256"] = __import__("hashlib").sha256(compose_text.encode()).hexdigest()
+    st["last_compose_sha256"] = hashlib.sha256(compose_text.encode()).hexdigest()
     st["last_compose_file"] = str(compose_path)
     st["last_release_dir"] = str(rel_dir)
     save()
@@ -241,8 +274,6 @@ class StandardDeployMigrationTests(unittest.TestCase):
 
     def test_first_cutover_imports_verified_prior_release_and_rolls_back_exact_files(self) -> None:
         sha_old = "a" * 40
-        sha_v2 = "b" * 40
-        sha_bad = "c" * 40
         img_old = "sha256:" + ("1" * 64)
         img_v2 = "sha256:" + ("2" * 64)
         img_bad = "sha256:" + ("3" * 64)
@@ -251,8 +282,8 @@ class StandardDeployMigrationTests(unittest.TestCase):
             base = Path(tmp)
             repo = base / "repo"
             _setup_repo_copy(repo)
-            # Controllable verify.sh; deploy.sh, deploy-build.sh, import_prior_release.py, deploy-post.sh are UNMODIFIED!
-            _make_exec(repo / ".devflow" / "verify.sh", '#!/usr/bin/env bash\nexit "${MOCK_VERIFY_RC:-0}"\n')
+            sha_v2 = _commit_fixture(repo)
+            proof = repo / ".devflow" / "evidence" / "deployment.json"
 
             # Deliberately distinct legacy compose (flat /chromium-seccomp.json + legacy comment) & legacy seccomp
             old_compose = (
@@ -299,7 +330,9 @@ class StandardDeployMigrationTests(unittest.TestCase):
                                 },
                             },
                             "HostConfig": {
-                                "PortBindings": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18101"}]}
+                                "PortBindings": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18101"}]},
+                                "ReadonlyRootfs": True,
+                                "CapDrop": ["ALL"],
                             },
                             "State": {"Running": True, "Status": "running", "StartedAt": "2026-11-25T00:00:00Z"},
                         },
@@ -309,7 +342,7 @@ class StandardDeployMigrationTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            _make_exec(mock_bin / "curl", "#!/usr/bin/env bash\nexit 0\n")
+            _make_exec(mock_bin / "curl", "#!/usr/bin/env bash\nprintf '204'\n")
             _make_exec(mock_bin / "docker", MOCK_DOCKER)
 
             env = {
@@ -320,10 +353,12 @@ class StandardDeployMigrationTests(unittest.TestCase):
                 "MOCK_DOCKER_LOG": str(log_file),
             }
 
-            # 1. First-cutover failure: MUST rollback using the imported legacy compose/seccomp/image/sha, NOT candidate!
-            env1 = {**env, "GITHUB_SHA": sha_v2, "MOCK_BUILT_IMAGE_ID": img_v2, "MOCK_VERIFY_RC": "1"}
+            # A wrong image revision must fail real readback and restore the imported release.
+            env1 = {**env, "GITHUB_SHA": sha_v2, "MOCK_BUILT_IMAGE_ID": img_v2, "MOCK_BUILT_REVISION": sha_old}
             p1 = subprocess.run(["bash", ".devflow/deploy.sh"], cwd=repo, env=env1, text=True, capture_output=True)
             self.assertEqual(p1.returncode, 1, p1.stdout + p1.stderr)
+            self.assertIn("deployed container", p1.stderr)
+            self.assertFalse(proof.exists())
             self.assertIn("rollback healthy", p1.stderr)
             live = home / ".devflow-live" / "teams-transcription"
             self.assertTrue(live.is_symlink())
@@ -343,11 +378,12 @@ class StandardDeployMigrationTests(unittest.TestCase):
             self.assertEqual(app_data_sentinel.read_text(), "must-not-change\n")
 
             # 2. Successful standard deploy at sha_v2: saves release + source_sha + syncs target_deploy state.json
-            env2 = {**env, "GITHUB_SHA": sha_v2, "MOCK_BUILT_IMAGE_ID": img_v2, "MOCK_VERIFY_RC": "0"}
+            env2 = {**env, "GITHUB_SHA": sha_v2, "MOCK_BUILT_IMAGE_ID": img_v2}
             p2 = subprocess.run(["bash", ".devflow/deploy.sh"], cwd=repo, env=env2, text=True, capture_output=True)
             self.assertEqual(p2.returncode, 0, p2.stdout + p2.stderr)
             self.assertEqual((live / "source_sha").read_text().strip(), sha_v2)
             self.assertTrue((live / "docker" / "chromium-seccomp.json").is_file())
+            known_release = live.resolve()
             synced_state = json.loads((ctrl_root / "state.json").read_text())
             self.assertEqual(synced_state["phase"], "healthy")
             self.assertEqual(synced_state["source_sha"], sha_v2)
@@ -359,11 +395,20 @@ class StandardDeployMigrationTests(unittest.TestCase):
             )
             self.assertEqual(v2_info["image"], img_v2)
             self.assertEqual(v2_info["source_sha"], sha_v2)
+            report = json.loads(proof.read_text())
+            self.assertEqual(report["source_sha"], sha_v2)
+            self.assertEqual(report["container_id"], st2["container"]["Id"])
+            self.assertEqual(report["image_id"], img_v2)
+            self.assertEqual(report["health_status"], 204)
 
-            # 3. Subsequent candidate failure at sha_bad: rollback restores BOTH img_v2 AND sha_v2 (NOT sha_bad!)
-            env3 = {**env, "GITHUB_SHA": sha_bad, "MOCK_BUILT_IMAGE_ID": img_bad, "MOCK_VERIFY_RC": "1"}
+            # Post-deploy failure must not replace the known release or publish evidence.
+            sha_bad = _commit_fixture(repo)
+            env3 = {**env, "GITHUB_SHA": sha_bad, "MOCK_BUILT_IMAGE_ID": img_bad, "MOCK_FAIL_POST_IMAGE": img_bad}
             p3 = subprocess.run(["bash", ".devflow/deploy.sh"], cwd=repo, env=env3, text=True, capture_output=True)
             self.assertEqual(p3.returncode, 1, p3.stdout + p3.stderr)
+            self.assertIn("post-deploy hook failed", p3.stderr)
+            self.assertFalse(proof.exists())
+            self.assertEqual(live.resolve(), known_release)
             self.assertIn("rollback healthy", p3.stderr)
             st3 = json.loads(state_file.read_text())
             self.assertEqual(st3["container"]["Image"], img_v2)
@@ -375,7 +420,6 @@ class StandardDeployMigrationTests(unittest.TestCase):
 
     def test_tampered_legacy_release_refuses_first_cutover_before_compose_up(self) -> None:
         sha_old = "a" * 40
-        sha_v2 = "b" * 40
         img_old = "sha256:" + ("1" * 64)
         img_v2 = "sha256:" + ("2" * 64)
 
@@ -383,7 +427,7 @@ class StandardDeployMigrationTests(unittest.TestCase):
             base = Path(tmp)
             repo = base / "repo"
             _setup_repo_copy(repo)
-            _make_exec(repo / ".devflow" / "verify.sh", "#!/usr/bin/env bash\nexit 0\n")
+            sha_v2 = _commit_fixture(repo)
 
             home = base / "home"
             home.mkdir()
@@ -414,7 +458,7 @@ class StandardDeployMigrationTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            _make_exec(mock_bin / "curl", "#!/usr/bin/env bash\nexit 0\n")
+            _make_exec(mock_bin / "curl", "#!/usr/bin/env bash\nprintf '204'\n")
             _make_exec(mock_bin / "docker", MOCK_DOCKER)
 
             env = {

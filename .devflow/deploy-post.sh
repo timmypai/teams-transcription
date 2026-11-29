@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Post-deploy / post-rollback hook invoked by standard `.devflow/deploy.sh` while
-# `DEVFLOW_LOCK_FILE` is still held. Reconciles the authoritative live container
-# and standard release into the retained control/readiness state directory so
-# `control.yml`, `readiness.yml`, and `google-client.yml` stay synchronized.
+# Prepare control/readiness state from a verified candidate snapshot, or
+# synchronize it from the prior release after rollback. The deploy caller
+# holds operation.lock and publishes the prepared state only on success.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -15,7 +14,6 @@ import time
 import uuid
 from pathlib import Path
 
-ROOT = Path.cwd()
 REPO = "timmypai/teams-transcription"
 APP = "devflow-teams-transcription-app"
 VOLUME = "devflow-teams-transcription-data"
@@ -46,29 +44,31 @@ def docker_json(*args: str):
     return data[0] if isinstance(data, list) else data
 
 
-container = docker_json("inspect", APP)
+phase = os.environ["DEVFLOW_DEPLOY_PHASE"]
+if phase not in {"deploy", "rollback"}:
+    raise SystemExit("deploy-post: unsupported deployment phase")
+release_dir = Path(os.environ["DEVFLOW_RELEASE_DIR"])
+source_sha = os.environ["DEVFLOW_SOURCE_SHA"]
+container = docker_json("inspect", "--type", "container", APP)
+image = container["Image"]
+container_id = container["Id"]
+labels = container["Config"]["Labels"]
+if (
+    not container["State"]["Running"]
+    or labels.get("io.devflow.source") != source_sha
+    or (release_dir / "source_sha").read_text().strip() != source_sha
+    or (release_dir / "image").read_text().strip() != image
+    or (phase == "deploy" and os.environ["DEVFLOW_TARGET_CONTAINER_ID"] != container_id)
+):
+    raise SystemExit("deploy-post: running container does not match the exact release")
 volume = docker_json("volume", "inspect", VOLUME)
 network = docker_json("network", "inspect", NETWORK)
 
-image = container["Image"]
-container_id = container["Id"]
-labels = (container.get("Config") or {}).get("Labels") or {}
-source_sha = os.environ.get("DEVFLOW_SOURCE_SHA") or labels.get("io.devflow.source") or ""
-if not source_sha:
-    raise SystemExit("deploy-post: missing DEVFLOW_SOURCE_SHA")
-
-phase = os.environ.get("DEVFLOW_DEPLOY_PHASE", "deploy")
-live_dir = Path(os.environ.get("DEVFLOW_LIVE_DIR") or (Path.home() / ".devflow-live" / "teams-transcription"))
-use_live = phase == "rollback" and live_dir.is_dir()
-
-compose_src = (live_dir / "compose.yml") if (use_live and (live_dir / "compose.yml").is_file()) else (ROOT / "deploy" / "compose.yml")
-config_src = (live_dir / "config.env") if (use_live and (live_dir / "config.env").is_file()) else (ROOT / ".devflow" / "config.env")
-if use_live and (live_dir / "chromium-seccomp.json").is_file():
-    seccomp_src = live_dir / "chromium-seccomp.json"
-elif use_live and (live_dir / "docker" / "chromium-seccomp.json").is_file():
-    seccomp_src = live_dir / "docker" / "chromium-seccomp.json"
-else:
-    seccomp_src = ROOT / "docker" / "chromium-seccomp.json"
+compose_src = release_dir / "compose.yml"
+config_src = release_dir / "config.env"
+seccomp_src = release_dir / "docker" / "chromium-seccomp.json"
+if phase == "rollback" and (release_dir / "chromium-seccomp.json").is_file():
+    seccomp_src = release_dir / "chromium-seccomp.json"
 
 releases_dir = state_root / "releases"
 releases_dir.mkdir(mode=0o700, exist_ok=True)
@@ -112,9 +112,11 @@ state = {
     "deploy_phase": phase,
 }
 state_path = state_root / "state.json"
-tmp_state = state_root / "state.json.tmp"
-tmp_state.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
-os.chmod(tmp_state, 0o600)
-tmp_state.replace(state_path)
-print(f"deploy-post: synced {state_path} (phase={phase}, sha={source_sha[:12]}, container={container_id[:12]})")
+prepared = state_path.with_name("state.json.next")
+prepared.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+os.chmod(prepared, 0o600)
+if phase == "deploy":
+    print(prepared)
+else:
+    prepared.replace(state_path)
 PY

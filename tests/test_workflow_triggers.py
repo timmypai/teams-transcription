@@ -13,8 +13,8 @@ import yaml
 class ManualWorkflowTriggerTests(unittest.TestCase):
     def test_all_delivery_workflows_require_explicit_manual_dispatch(self):
         directory = Path(__file__).resolve().parents[1] / '.github' / 'workflows'
-        # This task explicitly authorizes the new hosted-only ci.yml PR entry.
-        # All seven inherited delivery/VM workflows keep their manual contract.
+        # CI is the separate hosted-only PR entry. Delivery and target
+        # workflows never run on a push or pull request.
         workflows = sorted(w for w in [*directory.glob('*.yml'), *directory.glob('*.yaml')]
                            if w.name != 'ci.yml')
         self.assertEqual({w.name for w in workflows}, {
@@ -28,12 +28,8 @@ class ManualWorkflowTriggerTests(unittest.TestCase):
                 # BaseLoader preserves the YAML 1.2 event name "on" as a string.
                 definition = yaml.load(workflow.read_text(), Loader=yaml.BaseLoader)
                 self.assertIsInstance(definition.get('on'), dict)
-                if workflow.name == 'deploy.yml':
-                    self.assertEqual(set(definition['on']), {'push', 'workflow_dispatch'})
-                    self.assertEqual(definition['on']['push'], {'branches': ['main', 'master']})
-                else:
-                    self.assertEqual(set(definition['on']), {'workflow_dispatch'},
-                        'Push, PR and other automatic runner triggers need separate approval')
+                self.assertEqual(set(definition['on']), {'workflow_dispatch'},
+                    'Push, PR and other automatic runner triggers need separate approval')
 
     def test_teams_workflow_matches_fixed_candidate_and_restricted_runner_contract(self):
         path=Path(__file__).resolve().parents[1]/'.github/workflows/oracle-teams.yml'

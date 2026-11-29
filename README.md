@@ -34,7 +34,7 @@ PYTHONPATH=tests:. python -m unittest test_assistant_store test_assistant_daemon
 PYTHONPATH=tests:. python -m unittest test_admin_web test_admin_browser -v
 ```
 
-沒有配置 lint、formatter 或 coverage 門檻。完整 `python -m unittest discover -s tests -v` 另含實際 Chromium／Node／可選 bridge 前提；此移轉包已知缺 `experiments.probe_ws_turn_bridge` 與 `experiments.ws_turn_bridge`。必須如實報告，不能把可執行子集稱為完整 discovery 通過。
+Devflow 的原生 lint／測試入口是 `bash .devflow/quality.sh`／`bash .devflow/test.sh`；工具版本見 `.github/workflows/ci.yml`。完整 `python -m unittest discover -s tests -v` 另含實際 Chromium／Node／可選 bridge 前提；移轉包缺 `experiments.probe_ws_turn_bridge` 與 `experiments.ws_turn_bridge`。隔離測試與映像回歸不能當真實會議或完整 discovery 通過。
 
 ## 私有設定與管理頁
 

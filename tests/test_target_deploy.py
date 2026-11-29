@@ -93,13 +93,37 @@ class TargetDeployTests(unittest.TestCase):
 
     def test_manual_workflows_are_readonly_main_latest_and_separate_from_ci(self):
         deploy_wf=yaml.load((ROOT/'.github/workflows/deploy.yml').read_text(),Loader=yaml.BaseLoader)
-        self.assertEqual(set(deploy_wf['on']),{'push','workflow_dispatch'})
-        self.assertEqual(deploy_wf['on']['push'],{'branches':['main','master']})
         self.assertEqual(deploy_wf['concurrency']['group'],'deploy-${{ github.repository }}')
-        djob=deploy_wf['jobs']['deploy']
-        self.assertEqual(djob['runs-on'],['self-hosted','devflow'])
-        self.assertTrue(any('default_branch' in str(s.get('env',{})) and 'git ls-remote' in s.get('run','') for s in djob['steps']))
-        self.assertTrue(any('bash .devflow/deploy.sh' in s.get('run','') for s in djob['steps']))
+        operate_wf=yaml.load((ROOT/'.github/workflows/operate.yml').read_text(),Loader=yaml.BaseLoader)
+        self.assertEqual(operate_wf['concurrency']['group'],'manual-target-teams-transcription')
+        for workflow, job_name, secret in (
+            (deploy_wf,'deploy','APP_ENV'), (operate_wf,'operate','DEVFLOW_OPS_ENV'),
+        ):
+            with self.subTest(workflow=job_name):
+                self.assertEqual(set(workflow['on']),{'workflow_dispatch'})
+                expected=workflow['on']['workflow_dispatch']['inputs']['expected_sha']
+                self.assertEqual((expected['type'],expected['required']),('string','true'))
+                self.assertEqual(set(workflow['permissions'].values()),{'read'})
+                job=workflow['jobs'][job_name]
+                self.assertEqual(job['runs-on'],['self-hosted','devflow'])
+                self.assertEqual(job['environment'],'${{ vars.DEVFLOW_DEPLOY_ENVIRONMENT }}')
+                checkout, approval, *steps=job['steps']
+                self.assertEqual(checkout['with']['ref'],'${{ github.sha }}')
+                self.assertEqual(checkout['with']['persist-credentials'],'false')
+                self.assertIn('authorize-environment.py',approval['run'])
+                self.assertEqual(approval['env']['DEFAULT_BRANCH'],'${{ github.event.repository.default_branch }}')
+                self.assertEqual(approval['env']['EXPECTED_SHA'],'${{ inputs.expected_sha }}')
+                self.assertEqual(approval['env']['TARGET_ENVIRONMENT'],job['environment'])
+                self.assertNotIn(secret,approval['env'])
+                if job_name=='operate':
+                    self.assertIn('target_admission.py',steps[0]['run'])
+                    self.assertNotIn(secret,steps[0]['env'])
+                    self.assertIn('flock "$DEVFLOW_LOCK_FILE" bash .devflow/operate.sh',steps[1]['run'])
+                else:
+                    self.assertTrue(any('bash .devflow/deploy.sh' in s.get('run','') for s in steps))
+                    evidence=next(s for s in steps if s.get('name')=='evidence')
+                    self.assertEqual(evidence['if'],'success()')
+                    self.assertEqual(evidence['with']['path'],'.devflow/evidence/deployment.json')
 
         workflow=yaml.load((ROOT/'.github/workflows/control.yml').read_text(),Loader=yaml.BaseLoader)
         self.assertEqual(set(workflow['on']),{'workflow_dispatch'})

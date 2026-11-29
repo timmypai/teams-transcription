@@ -1,5 +1,13 @@
 # GitHub 開發與 Oracle staging 交付契約
 
+## 現行 Devflow CI/CD
+
+- **PR 與整合**：`ci.yml` 只用 GitHub-hosted runner，核對 exact SHA。`quality` 執行專案原生 lint；`test` 須產生有效的新 JUnit；映像回歸、`check` 規則與 `verify`／PR `verify-base` 各有自己的結果。`devflow-ci` 要求每個適用的 job 成功。不把映像 fixture 或 job 成功當成正式驗收。
+- **部署**：合併不部署。管理者在專案 Settings → Environments 建立或選定正式環境，只允許預設分支、要求獨立審查者、禁止自行審查；repo variable `DEVFLOW_DEPLOY_ENVIRONMENT` 指向該環境。不把 reviewer 身分、secret 或 release path 寫入 workflow。設定未能讀回時停止。
+- **執行與回讀**：先在預設分支跑 `ci.yml` 的整合 dispatch，核對該 SHA 的原生 jobs 與產物。獲授權者再用 `gh workflow run deploy.yml --ref <default-branch> -f expected_sha=<full-main-sha>`；hosted admission 核對整合 run、已合併 PR 的獨立審查與目前 SHA，再等待同次環境核准。核准後重查 evidence，不重跑舊 run 取得舊核准。`deployment.json` 記錄實際容器、image ID、來源 revision 與 HTTP 健康；缺任何必要證據不得報通過。
+
+以下保留不同版本的遷移與驗收紀錄；提及舊部署觸發方式、smoke 或 staging 設定時，以本節為準。
+
 ## 本 target 控制/OAuth 工程增量（2026-11-19）
 
 [繁中操作指南與證據界線](TARGET-CONTROL-OAUTH.zh-TW.md) 定義本次增量：原 `control.yml` 固定選單擴為 view/join/output-disable/stop/prepare-home，不是舊 target 的 root authority/ledger/prepare；本人在既有 authenticated Origin/CSRF 管理 action 對合法 pending occurrence 確認當次在場及媒體同意，五分鐘 boot/time/revision/request binding 在真正 SQLite claim 同交易消費。未變 Calendar reread 保留 binding，來源更動拒絕；output-disable 持久否決該 occurrence speaking，不能被 Calendar refresh/monitor 重授。stop 必須 work-finished/cleaned/terminal/released lease，不把未知清理當成功。Actions 不提供授權發聲、任意 shell/path/URL 或 seed。

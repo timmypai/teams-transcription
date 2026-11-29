@@ -2,6 +2,10 @@ name: operate
 on:
   workflow_dispatch:
     inputs:
+      expected_sha:
+        description: Full default-branch commit SHA authorized for this operation
+        type: string
+        required: true
       op:
         description: Reviewed UI operation
         type: choice
@@ -21,12 +25,14 @@ permissions:
   actions: read
   pull-requests: read
   checks: read
+  deployments: read
 concurrency:
   group: manual-target-teams-transcription
   cancel-in-progress: false
 jobs:
   operate:
     if: github.repository == 'timmypai/teams-transcription' && github.ref == 'refs/heads/main'
+    environment: ${{ vars.DEVFLOW_DEPLOY_ENVIRONMENT }}
     runs-on: [self-hosted, devflow]
     timeout-minutes: 10
     steps:
@@ -36,6 +42,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           clean: false
+      - name: Verify independent approval and current default-branch tip
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TARGET_ENVIRONMENT: ${{ vars.DEVFLOW_DEPLOY_ENVIRONMENT }}
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: python3 .devflow/authorize-environment.py
       - name: Reviewed default tip admission before secrets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -47,11 +60,15 @@ jobs:
           DEVFLOW_OPS_ENV: ${{ secrets.DEVFLOW_OPS_ENV }}
         run: |
           case "$DEVFLOW_OP" in look|calendar-occurrences|calendar-settings) ;; *) exit 2;; esac
-          bash .devflow/operate.sh
+          . .devflow/config.env
+          umask 077
+          mkdir -p "$(dirname "$DEVFLOW_LOCK_FILE")"
+          flock "$DEVFLOW_LOCK_FILE" bash .devflow/operate.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: devflow-operate-${{ github.run_id }}-${{ github.run_attempt }}
           path: .devflow/evidence/operate/${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
           retention-days: 1
           if-no-files-found: ignore

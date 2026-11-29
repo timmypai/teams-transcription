@@ -3,7 +3,7 @@
 ## Repo-local Skills & Standard Delivery
 
 - `.agents/skills/` 保留官方 `mattpocock/skills` 27 技能參考（`policy.allow_implicit_invocation: false`，見 [.agents/skills/UPSTREAM.json](.agents/skills/UPSTREAM.json) 與 [docs/agents/SKILLS-INVENTORY.md](docs/agents/SKILLS-INVENTORY.md)）。只在實際需要時按階段選用：`grill-with-docs`、`to-spec`、`to-tickets`、`tdd`、`implement`、`diagnosing-bugs`、`code-review`、`pr`；嚴禁在無授權下執行外部寫入／安裝腳本／自動關票（參考 [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md)，Draft PR 與驗收票分離規則不變）。
-- **審查與標準交付（2026-11-26 更新）：** 本 repo（`timmypai/teams-transcription`）採用 **Hermes 獨立 reviewer + GitHub Actions** 與 **devflow 公版部署流程**：`.github/workflows/deploy.yml` 依 devflow 公版啟用自動部署（`push` 至 `main`/`master` 自動觸發 default-tip 部署並保留 `workflow_dispatch`，`.devflow/config.env` 設 `DEVFLOW_DEPLOY_MANUAL_ONLY=false`）；`.devflow/deploy.sh`、`.devflow/capture.sh`、`.devflow/redact.py` 與公版一致，映像離線建置放在 `.devflow/deploy-build.sh`，組態參數放在 `.devflow/config.env` 與 `deploy/compose.yml`。`control.yml`、`operate.yml`、`oracle-teams.yml` 等其餘控制與驗證 workflow 維持手動 default-tip `workflow_dispatch`-only。
+- **交付**：先讀 [GitHub 交付契約](docs/GITHUB-DELIVERY.md) 再改 CI、正式部署或回滾。獨立 reviewer 核對同一 PR head 的 native lint、測試、規則及隔離驗收。合併不部署；只有預設分支指定完整 SHA、同次 GitHub Environment 獨立核准的新 dispatch 才能部署。
 - 本人 OAuth onboarding（Related #7）：`auth-preflight` 僅查離線 metadata；`auth-login` 限本人 TTY 且 daemon 已停；`auth-check` 才做 readonly account/read。管理／Google／Teams 登入皆不能替代 ChatGPT OAuth（見 [docs/DEPLOYMENT-PREREQUISITES.md](docs/DEPLOYMENT-PREREQUISITES.md)）。
 
 ## Project Overview
@@ -42,7 +42,7 @@ Python 會議助理：Google Calendar 找到 Teams 場次，自主入會；A 使
 
 - 核心音訊修改檢查 A／B 隔離、真實來源 quiet 與 render quiet、撤權／停止後發聲、SQLite context 完整交付、lease／來源 fence 與未知清理 interlock。合成結果不能推論真人遠端聽感或完整驗收。
 - 特別檢查修改是否新增帳號、credentials、安全／存取權限、網路、部署或費用，及是否刪測試、降低 acceptance／修改 review policy。這些需要人工批准；一般路徑或作者 label 不代表批准。
-- PR 自動化必須從可信 main 讀政策；不能在特權 `pull_request_target` 執行 PR code、在 Oracle runner 跑 PR、信任 PR artifact／留言／label 作批准。任何 stale SHA、未知／截斷／逾時 review／check 都應 fail closed。主分支合併後的部署依 `.devflow/config.env`（`DEVFLOW_DEPLOY_MANUAL_ONLY=false`）與 `.github/workflows/deploy.yml`（default-tip only）自動執行；`control.yml`、`operate.yml`、`oracle-teams.yml` 等其餘控制與驗證 workflow 維持手動觸發。
+- PR 自動化從可信 main 讀政策。PR 程式只進唯讀 GitHub-hosted CI；不以 `pull_request_target`、正式 runner、作者留言、label 或 artifact 代替原生審查及核准。無法讀回當前 SHA、審查或必要 checks 時停止。
 - 優先報告實際 P0／P1 問題與可重現依據，不因需求文字要求就宣稱完整 coverage 或 machine-readable PASS。官方原生審查輸出不等於本文定義的自動合併授權；沒有 findings 也不能由 controller 自動視為通過。
 
 ## Development Commands
@@ -60,7 +60,7 @@ PYTHONPATH=tests:. python -m unittest test_admin_web test_admin_browser -v
 python -m unittest discover -s tests -v
 ```
 
-`build` 的隔離建置可能下載依賴。沒有設定 lint、formatter、type-check 或 coverage 命令；不要順手引入新工具。
+安裝專案 CI 工具見 `pyproject.toml` 與 `.github/workflows/ci.yml`。以 `bash .devflow/quality.sh` 執行專案 lint；`bash .devflow/test.sh` 執行原生測試並驗證新的 JUnit。映像回歸和隔離驗收是其他必要工作。
 
 有核准設定與執行授權後：
 
