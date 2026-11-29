@@ -15,4 +15,9 @@ DEVFLOW_BASELINE=1 DEVFLOW_BASE_ROOT="$base_tree" SOURCE_SHA="$base" \
 # bases remain explicit INVALID, never manufactured RED. Review every exemption.
 DEVFLOW_EVIDENCE="$head/.devflow/evidence-base" \
   python .devflow/acceptance.py classify-base --base-sha "$base"
+DEVFLOW_BASELINE=1 python .devflow/clause_runner.py \
+  --kind base \
+  --base-source-dir "$base_tree" \
+  --allow-failures \
+  --output "$head/.devflow/evidence-base/test-results.json"
 git worktree remove "$base_tree"

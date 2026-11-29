@@ -82,3 +82,4 @@ python .devflow/hosted_verify.py
 python .devflow/operate_export_proof.py
 python .devflow/operate_proof.py
 python .devflow/calendar_readback_proof.py
+python .devflow/clause_runner.py --kind "${DEVFLOW_KIND:-pr}" --output "${DEVFLOW_EVIDENCE:-.devflow/evidence}/test-results.json"
