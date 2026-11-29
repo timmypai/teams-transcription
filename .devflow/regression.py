@@ -43,11 +43,55 @@ def main():
                 (output/'rtc-diagnostic.json').chmod(0o644)
         suite = unittest.TestSuite(list(suite)[shard::shards])
         class ProgressResult(unittest.TextTestResult):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.per_test = {}
+
+            @staticmethod
+            def _key(test):
+                tid = test.id()
+                parts = tid.split('.')
+                if len(parts) >= 3:
+                    return f"tests/{'/'.join(parts[:-2])}.py::{parts[-2]}::{parts[-1]}"
+                return tid
+
             def startTest(self, test):
                 super().startTest(test)
                 (output/'progress.json').write_text(json.dumps({'test':test.id(),'started':self.testsRun}))
+
+            def addSuccess(self, test):
+                super().addSuccess(test)
+                self.per_test[self._key(test)] = {'status': 'passed', 'error': ''}
+
+            def addFailure(self, test, err):
+                super().addFailure(test, err)
+                self.per_test[self._key(test)] = {'status': 'failed', 'error': self._exc_info_to_string(err, test)[-1500:]}
+
+            def addError(self, test, err):
+                super().addError(test, err)
+                self.per_test[self._key(test)] = {'status': 'error', 'error': self._exc_info_to_string(err, test)[-1500:]}
+
+            def addSkip(self, test, reason):
+                super().addSkip(test, reason)
+                self.per_test[self._key(test)] = {'status': 'skipped', 'error': str(reason)[:500]}
+
         with (output/'regression.log').open('w') as log:
             result = unittest.TextTestRunner(stream=log, verbosity=2, resultclass=ProgressResult).run(suite)
+    ident = {
+        'repo': os.environ.get('GITHUB_REPOSITORY') or '',
+        'head_sha': os.environ.get('DEVFLOW_HEAD_SHA') or os.environ.get('GITHUB_SHA') or '',
+        'run_id': os.environ.get('GITHUB_RUN_ID') or '',
+        'run_attempt': os.environ.get('GITHUB_RUN_ATTEMPT') or '',
+        'workflow_ref': os.environ.get('GITHUB_WORKFLOW_REF') or '',
+    }
+    test_results = {
+        'version': 1,
+        'kind': os.environ.get('DEVFLOW_KIND') or 'test',
+        'identity': ident,
+        'shard': shard,
+        'shards': shards,
+        'tests': result.per_test,
+    }
     receipt = dict(scope='available-regression-not-original-full-discovery',
                    python=sys.version, shard=shard, shards=shards, tests=result.testsRun, failures=len(result.failures),
                    errors=len(result.errors), skipped=len(result.skipped),
@@ -55,9 +99,10 @@ def main():
                    success=result.wasSuccessful() and not result.skipped,
                    real_accounts_or_meetings=False)
     (output/'regression.json').write_text(json.dumps(receipt, indent=2)+'\n')
+    (output/'test-results.json').write_text(json.dumps(test_results, indent=2)+'\n')
     # Some legacy tests change process umask. Evidence is synthetic/public-only;
     # the hosted uploader has a different UID from the nonroot app container.
-    for name in ('regression.json','regression.log','progress.json'):
+    for name in ('regression.json','regression.log','progress.json','test-results.json'):
         (output/name).chmod(0o644)
     print(json.dumps(receipt))
     return 0 if receipt['success'] else 1

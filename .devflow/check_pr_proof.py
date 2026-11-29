@@ -110,7 +110,37 @@ def main() -> int:
             f"expected pr-diff-budget failure for 36 files, got {p_big.returncode}:\n{out_big}"
         )
 
-    print("check_pr_proof: production .devflow/check.sh PR-gate checks verified (1 pass, 3 negative fail-closed)")
+        # 5. Growing `.devflow/rules/baseline.json` fails `check.py --pr` while shrinking passes.
+        _git(repo, "checkout", "-q", "main")
+        _git(repo, "checkout", "-q", "-b", "pr-base-seed")
+        bl_path = repo / ".devflow" / "rules" / "baseline.json"
+        orig_bl = json.loads(bl_path.read_text(encoding="utf-8"))
+        entries = list(orig_bl.get("entries") or [])
+        seed_entries = entries[:2] if len(entries) >= 2 else [
+            {"rule": "no-sleep-fix", "path": "teams_transcription/one.py", "text": "a=1"},
+            {"rule": "no-sleep-fix", "path": "teams_transcription/one.py", "text": "b=2"},
+        ]
+        bl_path.write_text(json.dumps({"version": 1, "entries": seed_entries}, indent=1) + "\n", encoding="utf-8")
+        seed_sha = _commit(repo, "seed baseline with 2 entries")
+
+        _git(repo, "checkout", "-q", "-b", "pr-grow-baseline")
+        grown = [*seed_entries, {"rule": "no-suppress", "path": "teams_transcription/one.py", "text": "x=1"}]
+        bl_path.write_text(json.dumps({"version": 1, "entries": grown}, indent=1) + "\n", encoding="utf-8")
+        _commit(repo, "feat: sneak baseline growth")
+        p_grow = _run_check_sh(repo, event_name="pull_request", base_sha=seed_sha, title="feat: grow", body="ok")
+        out_grow = p_grow.stdout + p_grow.stderr
+        assert p_grow.returncode != 0 and "must not add or grow exemptions" in out_grow, (
+            f"expected baseline growth failure, got {p_grow.returncode}:\n{out_grow}"
+        )
+
+        _git(repo, "checkout", "-q", "pr-base-seed")
+        _git(repo, "checkout", "-q", "-b", "pr-shrink-baseline")
+        bl_path.write_text(json.dumps({"version": 1, "entries": seed_entries[:1]}, indent=1) + "\n", encoding="utf-8")
+        _commit(repo, "feat: shrink baseline")
+        p_shrink = _run_check_sh(repo, event_name="pull_request", base_sha=seed_sha, title="feat: shrink", body="ok")
+        assert p_shrink.returncode == 0, f"expected baseline shrink to pass:\n{p_shrink.stdout}\n{p_shrink.stderr}"
+
+    print("check_pr_proof: production .devflow/check.sh PR-gate checks verified (2 pass, 4 negative fail-closed)")
     return 0
 
 
