@@ -429,6 +429,40 @@ class ReceiptBoundaryTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('private',json.dumps(safe))
 
 
+class TXRuntimeCompatibilityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_generic_stop_codes_do_not_require_first_failure(self):
+        # Check legacy codes before reading any optional diagnostic, including
+        # when that field is absent at the Python policy/persistence boundary.
+        for mode in ('before','after','pause','unmute','short_circuit'):
+            with self.subTest(mode=mode):
+                wire=replay('runtime_'+mode)['receipt']
+                self.assertFalse(wire['accepted'])
+                self.assertEqual(wire['reason'],'owned_identity')
+                self.assertEqual(wire['detail'],'revoked_other')
+                without_diagnostic={key:value for key,value in wire.items()
+                    if key!='tx_first_failure'}
+                for receipt in (wire,without_diagnostic):
+                    class Frame:
+                        async def evaluate(self,*args):return receipt
+                    policy=OwnedSenderDualPolicy(Frame(),'one',clock=lambda:0)
+                    self.assertFalse(await policy.check())
+                    safe=response_policy_failure_receipt(policy.failure_snapshot())
+                    self.assertEqual(safe['reason'],'owned_identity')
+                    self.assertEqual(safe['detail'],'revoked_other')
+                    if receipt is without_diagnostic:
+                        self.assertNotIn('tx_first_failure',safe)
+
+    def test_runtime_samples_revocation_ownership_and_cleanup(self):
+        # runtime_behavior asserts every sample, decision and cleanup result
+        # before returning the same 17 rows used by the hosted raw receipt.
+        rows=runtime_behavior()
+        self.assertEqual(len(rows),17)
+        healthy=replay('runtime_healthy')
+        self.assertTrue(healthy['receipt']['accepted'])
+        self.assertNotIn('tx_first_failure',healthy['receipt'])
+        self.assertNotIn('tx_first_failure',healthy['later'])
+
+
 class TXRuntimeFailureTests(unittest.IsolatedAsyncioTestCase):
     async def project(self, wire):
         class Frame:

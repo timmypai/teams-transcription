@@ -77,10 +77,59 @@
     "then": "授權僅對該場次且 300 秒內可用一次，日曆設定不變；錯誤或過期場次、重播與不安全狀態均拒絕，撤權使輸出靜音並停止，等待或重新整理後不恢復"
   },
   "t_98496ab2/AC-1.S1": {
-    "description": "回放語音 B 運行中失效",
+    "description": "回放語音 B 合成失效與正常對照，不推論分享或 PPT 因果",
     "smoke": false,
     "given": "同一合成場次，語音就緒且已授權輸出。",
-    "when": "兩版重放相同失效與分享順序，另重放正常與失效保護對照。",
-    "then": "舊版回 revoked_other，診斷版新增首錯與場內順序，無可靠信號則分類未知；兩版送音量、撤銷、靜音、清理及拒絕結果相同；拒收非法欄位。"
+    "when": "兩版重放相同合成失效，另重放正常與失效保護對照。",
+    "then": "相同合成失效的既有通用停音碼為 owned_identity／revoked_other，不依賴首錯欄位存在；診斷收據保留首錯及 target_tx_lifetime 場內順序，後續檢查不覆寫首錯；無可靠訊號時 share=unknown、share_sequence=null，未觀察到的失效條件與順序保持未知；兩版的 17 組合成對照維持授權、樣本、撤銷、靜音、拒絕、所有權與清理結果相同，正常對照不新增首錯；非法診斷欄位拒收且不改變既有拒絕決策，診斷遺失或例外不妨礙靜音及清理。",
+    "then_clauses": [
+      {
+        "id": "T1",
+        "text": "相同合成失效的既有通用停音碼為 owned_identity／revoked_other，不依賴首錯欄位存在",
+        "kind": "preserves",
+        "tests": [
+          "tests/test_tx_failure_receipts.py::TXRuntimeCompatibilityTests::test_generic_stop_codes_do_not_require_first_failure"
+        ]
+      },
+      {
+        "id": "T2",
+        "text": "診斷收據保留首錯及 target_tx_lifetime 場內順序，後續檢查不覆寫首錯",
+        "kind": "changes",
+        "tests": [
+          "tests/test_tx_failure_receipts.py::TXRuntimeFailureTests::test_runtime_first_failure_and_order_reach_persistence"
+        ]
+      },
+      {
+        "id": "T3",
+        "text": "無可靠訊號時 share=unknown、share_sequence=null，未觀察到的失效條件與順序保持未知",
+        "kind": "changes",
+        "tests": [
+          "tests/test_tx_failure_receipts.py::TXRuntimeFailureTests::test_runtime_first_failure_and_order_reach_persistence",
+          "tests/test_tx_failure_receipts.py::TXRuntimeFailureTests::test_event_and_diagnostic_loss_keep_unknowns_and_protection"
+        ]
+      },
+      {
+        "id": "T4",
+        "text": "兩版的 17 組合成對照維持授權、樣本、撤銷、靜音、拒絕、所有權與清理結果相同，正常對照不新增首錯",
+        "kind": "preserves",
+        "tests": [
+          "tests/test_tx_failure_receipts.py::TXRuntimeCompatibilityTests::test_runtime_samples_revocation_ownership_and_cleanup"
+        ],
+        "receipt": {
+          "file": "tx-runtime-receipts.json",
+          "key": "behavior"
+        }
+      },
+      {
+        "id": "T5",
+        "text": "非法診斷欄位拒收且不改變既有拒絕決策，診斷遺失或例外不妨礙靜音及清理",
+        "kind": "rejects",
+        "mode": "preserves",
+        "tests": [
+          "tests/test_tx_failure_receipts.py::TXRuntimeFailureTests::test_illegal_diagnostics_do_not_change_legacy_policy_decision",
+          "tests/test_tx_failure_receipts.py::TXRuntimeFailureTests::test_event_and_diagnostic_loss_keep_unknowns_and_protection"
+        ]
+      }
+    ]
   }
 }
