@@ -137,6 +137,7 @@ def main():
         jp = Path(junit_path)
         jp.parent.mkdir(parents=True, exist_ok=True)
         ElementTree.ElementTree(ts).write(jp, encoding='utf-8', xml_declaration=True)
+        jp.chmod(0o644)
     # Some legacy tests change process umask. Evidence is synthetic/public-only;
     # the hosted uploader has a different UID from the nonroot app container.
     for name in ('regression.json','regression.log','progress.json','test-results.json'):

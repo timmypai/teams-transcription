@@ -24,6 +24,7 @@ def main():
     # No ports or credentials are exposed; tests use only synthetic local peers.
     docker('network','create',network,check=True)
     try:
+        (output/'junit.xml').unlink(missing_ok=True)
         docker('create','--name',name,'--network',network,'--read-only','--user','10001:10001',
                '--cap-drop','ALL','--security-opt','no-new-privileges',
                '--security-opt','seccomp='+str(ROOT/'docker/chromium-seccomp.json'),
@@ -32,9 +33,11 @@ def main():
                '--mount',f'type=bind,src={output},dst=/evidence',
                '--env','PYTHONPATH=/workspace/tests:/workspace','--env','ASSISTANT_CHROMIUM=/usr/bin/chromium',
                '--env','RUNNER_ENVIRONMENT=github-hosted','--env','TEST_NETWORK_PROFILE=routed-bridge',
+               '--env','PYTHONDONTWRITEBYTECODE=1',
+               '--env','DEVFLOW_EVIDENCE=/evidence','--env','DEVFLOW_JUNIT=/evidence/junit.xml',
                '--env','TEST_SHARD='+os.environ.get('TEST_SHARD','0'),
                '--env','TEST_SHARDS='+os.environ.get('TEST_SHARDS','1'),
-               '--entrypoint','python',image,'/workspace/.devflow/regression.py','/evidence',check=True)
+               '--entrypoint','bash',image,'/workspace/.devflow/test.sh',check=True)
         import time
         docker('start',name,check=True)
         deadline=time.monotonic()+1200
@@ -53,7 +56,7 @@ def main():
         with (output/'execution.log').open('w') as log:
             docker('logs',name,stdout=log,stderr=log)
         receipt=json.loads((output/'regression.json').read_text())
-        return 0 if state['ExitCode']==0 and receipt['success'] else 1
+        return 0 if state['ExitCode']==0 and receipt['success'] and (output/'junit.xml').is_file() else 1
     finally:
         docker('rm','-f',name,check=True)
         docker('network','rm',network,check=True)
