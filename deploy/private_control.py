@@ -109,7 +109,7 @@ def browser(c, operation, args, ops_env, *, owner):
     # A canceled controller must not release its lock while the browser
     # shell / Docker CLI can still create or start this helper. Reconcile only
     # once the subprocess has returned; interruption leaves the journal intact.
-    run = subprocess.run(['bash', str(ROOT/'.devflow/operate.sh')], cwd=ROOT, env=env,
+    run = subprocess.run(['bash', str(ROOT/'.devflow/private-operate.sh')], cwd=ROOT, env=env,
                          pass_fds=(c.operation_lock,),
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     phase = 'control_preview' if operation == 'calendar-occurrences' else 'control_join-confirmed-present-and-media'
