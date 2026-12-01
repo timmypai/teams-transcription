@@ -99,6 +99,7 @@ docker "${docker_args[@]}" create --name "$helper" "${helper_labels[@]}" --user 
   --tmpfs /work:rw,nosuid,nodev,size=512m,mode=700,uid=10001,gid=10001 \
   --tmpfs /evidence:rw,nosuid,nodev,size=32m,mode=700,uid=10001,gid=10001 --env-file "$envf" \
   -e BASE_URL=http://127.0.0.1:8080 -e HOME=/work -e CI=1 -e DEVFLOW_OP -e DEVFLOW_OP_ARGS \
+  -e DEVFLOW_OP_DIR="${DEVFLOW_OP_DIR:-$([[ $DEVFLOW_OP == issue-binding ]] && echo private-ops || echo ops)}" \
   -e DEVFLOW_OP_RESULT=/evidence/result.json \
   -v "$PWD/.devflow/ui:/ui:ro" -w /work \
   "mcr.microsoft.com/playwright:v${v}-noble" sleep 600 >/dev/null 2>&1

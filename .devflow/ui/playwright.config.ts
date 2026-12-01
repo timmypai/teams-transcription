@@ -3,9 +3,9 @@ const operating = Boolean(process.env.DEVFLOW_OP);
 const engineering = process.env.DEVFLOW_UI_SUITE === 'operations';
 const evidence = process.env.DEVFLOW_UI_EVIDENCE || (operating ? '/evidence' : '/tmp/devflow-evidence');
 export default defineConfig({
-  testDir: '.', testMatch: operating ? `ops/${process.env.DEVFLOW_OP}.spec.ts` :
+  testDir: '.', testMatch: operating ? `${process.env.DEVFLOW_OP_DIR || 'ops'}/${process.env.DEVFLOW_OP}.spec.ts` :
     (engineering ? ['operations.spec.ts'] : ['login.spec.ts']),
-  testIgnore: operating ? [] : ['ops/**'], workers: 1, retries: 0, timeout: 30000,
+  testIgnore: operating ? [] : ['ops/**', 'private-ops/**'], workers: 1, retries: 0, timeout: 30000,
   reporter: [['json', { outputFile: `${evidence}/${engineering ? 'operations-report' : 'playwright-report'}.json` }]],
   outputDir: process.env.DEVFLOW_UI_OUTPUT || '/tmp/playwright-output',
   webServer: operating || !engineering ? undefined : {
