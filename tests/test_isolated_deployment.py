@@ -71,7 +71,7 @@ class AdmissionTests(unittest.TestCase):
         workflow=yaml.load((ROOT/'.github/workflows/ci.yml').read_text(),Loader=yaml.BaseLoader)
         self.assertEqual(set(workflow['on']),{'pull_request','workflow_dispatch'})
         self.assertEqual(workflow['permissions'],{'contents':'read'})
-        self.assertEqual(set(workflow['jobs']),{'test','check','verify','verify-base','devflow-ci'})
+        self.assertEqual(set(workflow['jobs']),{'quality','test','check','verify','verify-base','devflow-ci'})
         for job in workflow['jobs'].values():
             self.assertEqual(job['runs-on'],'ubuntu-24.04')
             self.assertNotIn('environment',job)

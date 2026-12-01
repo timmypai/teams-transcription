@@ -3,7 +3,7 @@
 ## Repo-local Skills & Standard Delivery
 
 - `.agents/skills/` 保留官方 `mattpocock/skills` 27 技能參考（`policy.allow_implicit_invocation: false`，見 [.agents/skills/UPSTREAM.json](.agents/skills/UPSTREAM.json) 與 [docs/agents/SKILLS-INVENTORY.md](docs/agents/SKILLS-INVENTORY.md)）。只在實際需要時按階段選用：`grill-with-docs`、`to-spec`、`to-tickets`、`tdd`、`implement`、`diagnosing-bugs`、`code-review`、`pr`；嚴禁在無授權下執行外部寫入／安裝腳本／自動關票（參考 [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md)，Draft PR 與驗收票分離規則不變）。
-- **審查與標準交付（2026-11-26 更新）：** 本 repo（`timmypai/teams-transcription`）採用 **Hermes 獨立 reviewer + GitHub Actions** 與 **devflow 公版部署流程**：`.github/workflows/deploy.yml` 依 devflow 公版啟用自動部署（`push` 至 `main`/`master` 自動觸發 default-tip 部署並保留 `workflow_dispatch`，`.devflow/config.env` 設 `DEVFLOW_DEPLOY_MANUAL_ONLY=false`）；`.devflow/deploy.sh`、`.devflow/capture.sh`、`.devflow/redact.py` 與公版一致，映像離線建置放在 `.devflow/deploy-build.sh`，組態參數放在 `.devflow/config.env` 與 `deploy/compose.yml`。`control.yml`、`operate.yml`、`oracle-teams.yml` 等其餘控制與驗證 workflow 維持手動 default-tip `workflow_dispatch`-only。
+- **審查與標準交付（2026-12-01 更新）：** 本 repo（`timmypai/teams-transcription`）採用 **Hermes 獨立 reviewer + GitHub Actions** 與 **devflow 最新公版部署流程**：`.github/workflows/deploy.yml` 與 `.github/workflows/operate.yml` 採手動 default-tip `workflow_dispatch`，並透過 `.devflow/authorize-environment.py` 驗證受保護 GitHub environment（`vars.DEVFLOW_DEPLOY_ENVIRONMENT`）與獨立 required reviewer 核准（操作者已授權 `operate.yml` 採用公版 7 天受保護環境 artifact 與 `.devflow/authorize-environment.py` 取代舊 `target_admission.py`）；私有 `issue-binding` 腳本移至 `.devflow/ui/private-ops/issue-binding.spec.ts` 僅供 `.devflow/private-operate.sh`（`control.yml`）呼叫，不在公版 `.devflow/ui/ops/` 暴露。`.devflow/deploy.sh`、`.devflow/operate.sh`、`.devflow/capture.sh`、`.devflow/redact.py`、`.devflow/quality.sh`、`.devflow/test.sh` 與公版一致，映像離線建置放在 `.devflow/deploy-build.sh`，組態參數放在 `.devflow/config.env`（含 `DEVFLOW_LINT_CMD`、`DEVFLOW_TEST_CMD`）與 `deploy/compose.yml`。`control.yml`、`oracle-teams.yml` 等其餘控制與驗證 workflow 維持手動 default-tip `workflow_dispatch`-only。
 - 本人 OAuth onboarding（Related #7）：`auth-preflight` 僅查離線 metadata；`auth-login` 限本人 TTY 且 daemon 已停；`auth-check` 才做 readonly account/read。管理／Google／Teams 登入皆不能替代 ChatGPT OAuth（見 [docs/DEPLOYMENT-PREREQUISITES.md](docs/DEPLOYMENT-PREREQUISITES.md)）。
 
 ## Project Overview
@@ -42,7 +42,7 @@ Python 會議助理：Google Calendar 找到 Teams 場次，自主入會；A 使
 
 - 核心音訊修改檢查 A／B 隔離、真實來源 quiet 與 render quiet、撤權／停止後發聲、SQLite context 完整交付、lease／來源 fence 與未知清理 interlock。合成結果不能推論真人遠端聽感或完整驗收。
 - 特別檢查修改是否新增帳號、credentials、安全／存取權限、網路、部署或費用，及是否刪測試、降低 acceptance／修改 review policy。這些需要人工批准；一般路徑或作者 label 不代表批准。
-- PR 自動化必須從可信 main 讀政策；不能在特權 `pull_request_target` 執行 PR code、在 Oracle runner 跑 PR、信任 PR artifact／留言／label 作批准。任何 stale SHA、未知／截斷／逾時 review／check 都應 fail closed。主分支合併後的部署依 `.devflow/config.env`（`DEVFLOW_DEPLOY_MANUAL_ONLY=false`）與 `.github/workflows/deploy.yml`（default-tip only）自動執行；`control.yml`、`operate.yml`、`oracle-teams.yml` 等其餘控制與驗證 workflow 維持手動觸發。
+- PR 自動化必須從可信 main 讀政策；不能在特權 `pull_request_target` 執行 PR code、在 Oracle runner 跑 PR、信任 PR artifact／留言／label 作批准。任何 stale SHA、未知／截斷／逾時 review／check 都應 fail closed。主分支合併後的部署與操作皆採手動 default-tip `workflow_dispatch`（`deploy.yml`、`operate.yml` 經受保護 GitHub environment 與 `authorize-environment.py` 獨立核准；`control.yml`、`oracle-teams.yml` 等維持手動觸發）。
 - 優先報告實際 P0／P1 問題與可重現依據，不因需求文字要求就宣稱完整 coverage 或 machine-readable PASS。官方原生審查輸出不等於本文定義的自動合併授權；沒有 findings 也不能由 controller 自動視為通過。
 
 ## Development Commands

@@ -201,7 +201,8 @@ os.execv(config['docker'],[config['docker'],*args])
         if private_result is not None:
             env['DEVFLOW_PRIVATE_RESULT'] = str(private_result)
 
-        p=subprocess.run(['bash',str(target/'.devflow/operate.sh')],cwd=target,env=env,
+        op_script = target/'.devflow/private-operate.sh' if (target/'.devflow/private-operate.sh').is_file() else target/'.devflow/operate.sh'
+        p=subprocess.run(['bash',str(op_script)],cwd=target,env=env,
                          capture_output=True,timeout=180)
         # The raw process output can include secrets/DOM on the broken base.
         # Persist only safe assertions, not that output or native browser report.
@@ -475,7 +476,8 @@ def run_media_scenario(record, scratch, evidence, *, baseline):
     def given():
         harness.prepare()
         state['checkout'] = harness.checkout('media', harness.sha if baseline else None)
-        state['legacy'] = 'binding_private_only' not in (state['checkout']/'.devflow/operate.sh').read_text()
+        op_file = state['checkout']/'.devflow/private-operate.sh' if (state['checkout']/'.devflow/private-operate.sh').is_file() else state['checkout']/'.devflow/operate.sh'
+        state['legacy'] = 'binding_private_only' not in op_file.read_text()
         state['calendar'], state['args'] = harness.select_readonly_occurrence(state['checkout'], legacy=state['legacy'])
         state['source'] = state['checkout'] if baseline else ROOT
         if baseline:

@@ -12,9 +12,9 @@ class OperateEntrypointTests(unittest.TestCase):
     def run_preflight(self, args):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            script = root/'.devflow/operate.sh'
+            script = root/'.devflow/private-operate.sh'
             script.parent.mkdir()
-            shutil.copyfile(Path(__file__).resolve().parents[1]/'.devflow/operate.sh', script)
+            shutil.copyfile(Path(__file__).resolve().parents[1]/'.devflow/private-operate.sh', script)
             env = {key:value for key,value in os.environ.items() if not key.startswith('DEVFLOW_')
                 and key not in {'GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT'}}
             env.update(DEVFLOW_OP='calendar-occurrences', DEVFLOW_OP_ARGS=args)
@@ -33,3 +33,17 @@ class OperateEntrypointTests(unittest.TestCase):
         self.assertNotEqual(process.returncode, 0)
         self.assertEqual(result, dict(ok=False, code='invalid_DEVFLOW_OP_ARGS'))
         self.assertNotIn('SYNTHETIC-PRIVATE-INPUT', process.stdout+process.stderr+json.dumps(result))
+
+    def test_standard_operate_sh_rejects_private_issue_binding_before_docker(self):
+        root = Path(__file__).resolve().parents[1]
+        self.assertFalse((root / '.devflow' / 'ui' / 'ops' / 'issue-binding.spec.ts').exists())
+        self.assertTrue((root / '.devflow' / 'ui' / 'private-ops' / 'issue-binding.spec.ts').is_file())
+        env = {key: value for key, value in os.environ.items() if not key.startswith('DEVFLOW_')
+               and key not in {'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT'}}
+        env.update(DEVFLOW_OP='issue-binding', DEVFLOW_OP_ARGS='{}')
+        process = subprocess.run(
+            ['bash', str(root / '.devflow' / 'operate.sh')],
+            cwd=root, env=env, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(process.returncode, 2, process.stdout + process.stderr)
+        self.assertIn('issue-binding.spec.ts', process.stderr)

@@ -1,6 +1,6 @@
 import { test } from '@playwright/test';
 import { issueBinding, login } from '../operations';
-import { runOperation } from './run';
+import { runOperation } from '../ops/run';
 
 test('issue-binding', async ({ page }) => {
   await runOperation(page, 'issue-binding', async () => {
