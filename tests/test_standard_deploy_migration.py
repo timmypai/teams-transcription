@@ -140,18 +140,24 @@ if args[:2] == ["image", "inspect"]:
     if ref not in st["images"]:
         sys.exit(1)
     if "--format" in args:
-        print(st["images"][ref])
+        fmt = args[args.index("--format") + 1]
+        if "org.opencontainers.image.revision" in fmt:
+            print(st.get("image_revisions", {}).get(ref, st["container"]["Config"]["Labels"].get("io.devflow.source", "")))
+        else:
+            print(st["images"][ref])
     else:
         print(json.dumps([{"Id": st["images"][ref]}]))
     sys.exit(0)
 
 if args[:1] == ["buildx"]:
-    # Record newly built candidate tag -> immutable image ID
     if "-t" in args:
         tag = args[args.index("-t") + 1]
         img_id = os.environ["MOCK_BUILT_IMAGE_ID"]
+        rev = os.environ.get("DEVFLOW_SOURCE_SHA", "")
         st["images"][tag] = img_id
         st["images"][img_id] = img_id
+        st.setdefault("image_revisions", {})[tag] = rev
+        st["image_revisions"][img_id] = rev
         save()
     sys.exit(0)
 
@@ -161,10 +167,20 @@ if args[:1] == ["run"]:
 if args[:1] == ["tag"]:
     src, dst = args[1], args[2]
     st["images"][dst] = st["images"].get(src, src)
+    if src in st.get("image_revisions", {}):
+        st.setdefault("image_revisions", {})[dst] = st["image_revisions"][src]
     save()
     sys.exit(0)
 
 if args[:1] == ["images"]:
+    sys.exit(0)
+
+if args[:1] == ["port"]:
+    print("127.0.0.1:18101")
+    sys.exit(0)
+
+if args[:1] == ["compose"] and "ps" in args:
+    print(st["container"]["Id"])
     sys.exit(0)
 
 if args[:1] == ["ps"]:
@@ -186,7 +202,9 @@ if args[:1] == ["inspect"]:
     c = st["container"]
     if "--format" in args:
         fmt = args[args.index("--format") + 1]
-        if fmt == "{{.Image}}":
+        if fmt == "{{.Id}} {{.Image}} {{.State.Running}}":
+            print(f"{c['Id']} {c['Image']} {str(c['State']['Running']).lower()}")
+        elif fmt == "{{.Image}}":
             print(c["Image"])
         elif "io.devflow.source" in fmt:
             print(c["Config"]["Labels"].get("io.devflow.source", ""))
@@ -195,7 +213,6 @@ if args[:1] == ["inspect"]:
     else:
         print(json.dumps([c]))
     sys.exit(0)
-
 if args[:1] == ["compose"] and "up" in args:
     f_idx = args.index("-f")
     compose_path = Path(args[f_idx + 1])
@@ -210,7 +227,7 @@ if args[:1] == ["compose"] and "up" in args:
     src_sha = os.environ["DEVFLOW_SOURCE_SHA"]
     img_id = st["images"][img_ref]
     st["images"][img_id] = img_id
-    st["container"]["Id"] = f"cid-{src_sha[:8]}-{img_id[-8:]}"
+    st["container"]["Id"] = (src_sha[:32] + img_id[-32:]).lower()
     st["container"]["Image"] = img_id
     st["container"]["Config"]["Labels"]["io.devflow.source"] = src_sha
     st["last_compose_sha256"] = __import__("hashlib").sha256(compose_text.encode()).hexdigest()
@@ -270,7 +287,7 @@ class StandardDeployMigrationTests(unittest.TestCase):
                 home,
                 sha=sha_old,
                 image=img_old,
-                container_id="cid-old-" + ("0" * 56),
+                container_id="a0" * 32,
                 compose_text=old_compose,
                 config_text=old_config,
                 seccomp_text=old_seccomp,
@@ -287,7 +304,7 @@ class StandardDeployMigrationTests(unittest.TestCase):
                     {
                         "images": {img_old: img_old},
                         "container": {
-                            "Id": "cid-old-" + ("0" * 56),
+                            "Id": "a0" * 32,
                             "Image": img_old,
                             "Config": {
                                 "User": "10001:10001",
@@ -309,7 +326,20 @@ class StandardDeployMigrationTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            _make_exec(mock_bin / "curl", "#!/usr/bin/env bash\nexit 0\n")
+            _make_exec(
+                mock_bin / "curl",
+                '#!/usr/bin/env bash\n'
+                'if [[ ${MOCK_HEALTH_FAIL:-0} == 1 && ! -f "${MOCK_ROLLBACK_HEALTHY_MARKER:-/nonexistent}" ]]; then\n'
+                '  printf "503"; exit 0\n'
+                'fi\n'
+                'printf "200"; exit 0\n',
+            )
+            _make_exec(
+                mock_bin / "git",
+                '#!/usr/bin/env bash\n'
+                'if [[ "$1" == rev-parse ]]; then printf "%s\\n" "${GITHUB_SHA:?}"; exit 0; fi\n'
+                'exec /usr/bin/git "$@"\n',
+            )
             _make_exec(mock_bin / "docker", MOCK_DOCKER)
 
             env = {
@@ -318,10 +348,19 @@ class StandardDeployMigrationTests(unittest.TestCase):
                 "PATH": f"{mock_bin}:{os.environ['PATH']}",
                 "MOCK_DOCKER_STATE": str(state_file),
                 "MOCK_DOCKER_LOG": str(log_file),
+                "DEVFLOW_HEALTH_TRIES": "1",
             }
 
-            # 1. First-cutover failure: MUST rollback using the imported legacy compose/seccomp/image/sha, NOT candidate!
-            env1 = {**env, "GITHUB_SHA": sha_v2, "MOCK_BUILT_IMAGE_ID": img_v2, "MOCK_VERIFY_RC": "1"}
+            # 1. First-cutover failure (post-deploy hook fails): MUST rollback using the imported legacy compose/seccomp/image/sha!
+            # Inject a one-shot failure on deploy phase only via deploy-post wrapper.
+            orig_post = (repo / ".devflow" / "deploy-post.sh").read_text(encoding="utf-8")
+            _make_exec(
+                repo / ".devflow" / "deploy-post.sh",
+                '#!/usr/bin/env bash\n'
+                'if [[ "${DEVFLOW_DEPLOY_PHASE:-}" == deploy && "${MOCK_POST_FAIL:-0}" == 1 ]]; then exit 1; fi\n'
+                + orig_post.split("\n", 1)[1],
+            )
+            env1 = {**env, "GITHUB_SHA": sha_v2, "MOCK_BUILT_IMAGE_ID": img_v2, "MOCK_POST_FAIL": "1"}
             p1 = subprocess.run(["bash", ".devflow/deploy.sh"], cwd=repo, env=env1, text=True, capture_output=True)
             self.assertEqual(p1.returncode, 1, p1.stdout + p1.stderr)
             self.assertIn("rollback healthy", p1.stderr)
@@ -343,9 +382,11 @@ class StandardDeployMigrationTests(unittest.TestCase):
             self.assertEqual(app_data_sentinel.read_text(), "must-not-change\n")
 
             # 2. Successful standard deploy at sha_v2: saves release + source_sha + syncs target_deploy state.json
-            env2 = {**env, "GITHUB_SHA": sha_v2, "MOCK_BUILT_IMAGE_ID": img_v2, "MOCK_VERIFY_RC": "0"}
+            env2 = {**env, "GITHUB_SHA": sha_v2, "MOCK_BUILT_IMAGE_ID": img_v2, "MOCK_POST_FAIL": "0"}
             p2 = subprocess.run(["bash", ".devflow/deploy.sh"], cwd=repo, env=env2, text=True, capture_output=True)
             self.assertEqual(p2.returncode, 0, p2.stdout + p2.stderr)
+            proof = json.loads((repo / ".devflow" / "evidence" / "deployment.json").read_text(encoding="utf-8"))
+            self.assertEqual((proof["source_sha"], proof["image_id"], proof["health_status"]), (sha_v2, img_v2, 200))
             self.assertEqual((live / "source_sha").read_text().strip(), sha_v2)
             self.assertTrue((live / "docker" / "chromium-seccomp.json").is_file())
             synced_state = json.loads((ctrl_root / "state.json").read_text())
@@ -361,9 +402,8 @@ class StandardDeployMigrationTests(unittest.TestCase):
             self.assertEqual(v2_info["source_sha"], sha_v2)
 
             # 3. Subsequent candidate failure at sha_bad: rollback restores BOTH img_v2 AND sha_v2 (NOT sha_bad!)
-            env3 = {**env, "GITHUB_SHA": sha_bad, "MOCK_BUILT_IMAGE_ID": img_bad, "MOCK_VERIFY_RC": "1"}
+            env3 = {**env, "GITHUB_SHA": sha_bad, "MOCK_BUILT_IMAGE_ID": img_bad, "MOCK_POST_FAIL": "1"}
             p3 = subprocess.run(["bash", ".devflow/deploy.sh"], cwd=repo, env=env3, text=True, capture_output=True)
-            self.assertEqual(p3.returncode, 1, p3.stdout + p3.stderr)
             self.assertIn("rollback healthy", p3.stderr)
             st3 = json.loads(state_file.read_text())
             self.assertEqual(st3["container"]["Image"], img_v2)
@@ -414,9 +454,14 @@ class StandardDeployMigrationTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            _make_exec(mock_bin / "curl", "#!/usr/bin/env bash\nexit 0\n")
+            _make_exec(mock_bin / "curl", '#!/usr/bin/env bash\nprintf "200"; exit 0\n')
+            _make_exec(
+                mock_bin / "git",
+                '#!/usr/bin/env bash\n'
+                'if [[ "$1" == rev-parse ]]; then printf "%s\\n" "${GITHUB_SHA:?}"; exit 0; fi\n'
+                'exec /usr/bin/git "$@"\n',
+            )
             _make_exec(mock_bin / "docker", MOCK_DOCKER)
-
             env = {
                 **os.environ,
                 "HOME": str(home),

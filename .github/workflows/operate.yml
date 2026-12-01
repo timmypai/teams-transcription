@@ -1,57 +1,70 @@
 name: operate
+# 在專案指定的正式環境上執行已審查的操作腳本；同一個 run 必須獲獨立核准。
+# 審查過的操作腳本 .devflow/ui/ops/<op>.spec.ts，截圖與結果存成 artifact `devflow-operate-<run>-<attempt>`。
+# 由 `devflow operate <slug> <op>` dispatch 並下載結果；不要直接 gh workflow run（找不到是哪一個 run）。
+# 只跑 default branch 最新 commit 上的腳本：對正式服務執行的程式都經過 PR review。
+# 秘密（例如管理密碼）放 repo secret DEVFLOW_OPS_ENV（dotenv 格式），只進 Playwright 容器的環境變數；
+# args 不放秘密（會出現在 run 的 inputs）。trace 不錄（會錄下輸入的密碼）。
 on:
   workflow_dispatch:
     inputs:
+      expected_sha:
+        description: "已確認操作的預設分支完整 SHA"
+        required: true
+        type: string
       op:
-        description: Reviewed UI operation
-        type: choice
-        options: [look, calendar-occurrences, calendar-settings]
+        description: "操作名稱：.devflow/ui/ops/<op>.spec.ts"
+        type: string
         required: true
       args:
-        description: Public JSON only (look path or primary Calendar read switch); no identifiers or consent
+        description: "非秘密參數，JSON 物件"
         type: string
-        default: '{}'
+        default: "{}"
       request:
-        description: devflow operate correlation ID
+        description: "devflow operate 產生的 id，用來找這個 run"
         type: string
-        default: ''
+        default: ""
+
 run-name: operate ${{ inputs.op }} ${{ inputs.request }}
+
 permissions:
   contents: read
   actions: read
-  pull-requests: read
-  checks: read
+  deployments: read
+
+# 對正式服務的操作一次一個，不取消進行中的操作。
 concurrency:
-  group: manual-target-teams-transcription
+  group: operate-${{ github.repository }}
   cancel-in-progress: false
+
 jobs:
   operate:
-    if: github.repository == 'timmypai/teams-transcription' && github.ref == 'refs/heads/main'
+    environment: ${{ vars.DEVFLOW_DEPLOY_ENVIRONMENT }}
     runs-on: [self-hosted, devflow]
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-          clean: false
-      - name: Reviewed default tip admission before secrets
+      - name: Require an independently approved operation for this revision
         env:
+          TARGET_ENVIRONMENT: ${{ vars.DEVFLOW_DEPLOY_ENVIRONMENT }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 tools/target_admission.py --output "$RUNNER_TEMP/teams-operate-admission.json"
-      - name: Operate installed service without Join or scheduler changes
+        run: python3 .devflow/authorize-environment.py
+      - name: operate
         env:
           DEVFLOW_OP: ${{ inputs.op }}
           DEVFLOW_OP_ARGS: ${{ inputs.args }}
           DEVFLOW_OPS_ENV: ${{ secrets.DEVFLOW_OPS_ENV }}
-        run: |
-          case "$DEVFLOW_OP" in look|calendar-occurrences|calendar-settings) ;; *) exit 2;; esac
-          bash .devflow/operate.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        run: bash .devflow/operate.sh
+      - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: devflow-operate-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .devflow/evidence/operate/${{ github.run_id }}-${{ github.run_attempt }}
-          retention-days: 1
-          if-no-files-found: ignore
+          path: .devflow/evidence/operate
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: error

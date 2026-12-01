@@ -1,115 +1,48 @@
 #!/usr/bin/env bash
-# Reviewed scripts only; disposable nonroot sandboxed browser, no app data mount.
+# Hermes 的 UI 操作：在 Playwright 官方映像內對「已部署的正式服務」跑一個操作腳本 .devflow/ui/ops/<op>.spec.ts。
+# 由 operate.yml 在經核准可連到該服務的 runner 執行。
+# 環境：
+#   DEVFLOW_OP       操作名稱（小寫英數與 -）
+#   DEVFLOW_OP_ARGS  非秘密參數 JSON 物件；腳本讀 process.env.DEVFLOW_OP_ARGS
+#   DEVFLOW_OPS_ENV  秘密，dotenv 格式（KEY=VALUE 一行一個，不加引號）；只進容器環境變數，不寫進證據
+# 輸出（上傳成 artifact）：.devflow/evidence/operate/ 下的 result.json（腳本寫 process.env.DEVFLOW_OP_RESULT）、
+# 腳本自己存的截圖（/evidence/*.png）、playwright-report.json；失敗時另有 Playwright 的失敗截圖。不錄 trace。
 set -euo pipefail
-umask 077
 cd "$(dirname "$0")/.."
-case ${DEVFLOW_OP:-} in look|calendar-occurrences|calendar-settings|issue-binding) ;; *) echo 'unsupported_operation' >&2; exit 2;; esac
-if [[ ${DEVFLOW_OP} == issue-binding && -z ${DEVFLOW_PRIVATE_RESULT:-} ]]; then
-  echo 'binding_private_only' >&2
-  exit 2
-fi
-# Private calls are nested under the installed target controller and its lock.
-# Their temp directory is outside all Actions workspace upload globs.
-if [[ -n ${DEVFLOW_PRIVATE_RESULT:-} ]]; then
-  E=${DEVFLOW_PRIVATE_RESULT%/*}/projection
-else
-  E=.devflow/evidence/operate/${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}
-fi
-mkdir -p "$(dirname "$E")"
-# A reused local/run directory must not supply stale success evidence.
-mkdir "$E"
-chmod 700 "$E"
-export DEVFLOW_OPERATION_EVIDENCE="$E"
-private_helper=${DEVFLOW_PRIVATE_HELPER:-}
-helper_labels=()
-if [[ -n $private_helper ]]; then
-  [[ $private_helper =~ ^[a-f0-9]{32}$ && -n ${DEVFLOW_PRIVATE_RESULT:-} ]]
-  helper=devflow-teams-transcription-private-browser-$private_helper
-  [[ ${DEVFLOW_PRIVATE_RESULT%/*} == */"$helper" ]]
-  helper_labels=(--label io.devflow.owner=timmypai/teams-transcription
-                 --label "io.devflow.teams.private-browser=$private_helper")
-  envf=$(mktemp "${DEVFLOW_PRIVATE_RESULT%/*}/password.XXXXXX")
-else
-  envf=$(mktemp)
-fi
-chmod 600 "$envf"
-created=0
-cleanup() {
-  rm -f "$envf"
-  # Managed helpers are reconciled by the controller against its durable slot.
-  if [[ -z $private_helper && $created == 1 ]] && ! docker "${docker_args[@]}" rm -f "$helper" >/dev/null 2>&1; then
-    rm -f "$E/look.png"
-    if [[ -n ${DEVFLOW_PRIVATE_RESULT:-} ]]; then rm -f "$DEVFLOW_PRIVATE_RESULT"; fi
-    printf '%s\n' '{"ok":false,"code":"operation_cleanup_unverified"}' > "$E/result.json"
-    exit 1
-  fi
-}
-trap cleanup EXIT
-export DEVFLOW_OP_ARGS=${DEVFLOW_OP_ARGS:-\{\}}
-python3 - "$envf" <<'VALIDATE'
-import json,os,sys
-from pathlib import Path
-result=Path(os.environ['DEVFLOW_OPERATION_EVIDENCE'])/'result.json'
-result.write_text(json.dumps(dict(ok=False,code='operation_setup_failed')))
-result.chmod(0o600)
-try:
-    args=json.loads(os.environ['DEVFLOW_OP_ARGS'])
-    if not isinstance(args,dict):raise ValueError
-    if not os.environ.get('DEVFLOW_PRIVATE_RESULT'):
-        op=os.environ['DEVFLOW_OP']
-        if op=='look' and args not in ({},{'path':'/login'}):raise ValueError
-        if op=='calendar-occurrences' and args:raise ValueError
-        if op=='calendar-settings' and args and not (set(args)=={'calendar_ref','enabled','revision'}
-                and args['calendar_ref']=='primary' and type(args['enabled']) is bool
-                and type(args['revision']) is int and 0<=args['revision']<2**53):raise ValueError
-except (ValueError,TypeError):
-    result.write_text(json.dumps(dict(ok=False,code='invalid_DEVFLOW_OP_ARGS')))
-    raise SystemExit('invalid_DEVFLOW_OP_ARGS')
-password=None
-for line in os.environ.get('DEVFLOW_OPS_ENV','').splitlines():
-    key,sep,value=line.partition('=')
-    if key=='ADMIN_PASSWORD' and sep:password=value
-if os.environ['DEVFLOW_OP']!='look' and not password:
-    result.write_text(json.dumps(dict(ok=False,code='missing_ADMIN_PASSWORD')))
-    raise SystemExit('missing ADMIN_PASSWORD in DEVFLOW_OPS_ENV')
-Path(sys.argv[1]).write_text('ADMIN_PASSWORD='+password+'\n' if password else '')
-VALIDATE
-test "$(id -u)" != 0
-docker_args=(--host "unix:///run/user/$(id -u)/docker.sock")
-app=devflow-teams-transcription-app
-# Fixed target; same installed 8080 Origin, no foreign discovery or mutation.
-test "$(docker "${docker_args[@]}" inspect "$app" --format '{{.State.Running}}' 2>/dev/null)" = true
-image=$(docker "${docker_args[@]}" inspect "$app" --format '{{.Image}}' 2>/dev/null)
-installed=$(docker "${docker_args[@]}" image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>/dev/null)
-test "$installed" = "${GITHUB_SHA:?reviewed deployed SHA required}"
-v=$(python3 -c 'import json;print(json.load(open(".devflow/ui/package.json"))["devDependencies"]["@playwright/test"])')
-if [[ -n $private_helper ]]; then
-  # Distinguish never-attempted from a possibly accepted Docker create whose
-  # response was lost. Persist before submission, under the inherited lock.
-  mkdir "${DEVFLOW_PRIVATE_RESULT%/*}/creating"
-  sync -f "${DEVFLOW_PRIVATE_RESULT%/*}"
-else
-  helper=devflow-teams-transcription-operate-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}
-fi
-# Container UID != host UID under rootless Docker. Keep private evidence inside
-# its namespace, then stream from that live namespace to host-owned private files.
-docker "${docker_args[@]}" create --name "$helper" "${helper_labels[@]}" --user 10001:10001 --read-only --log-driver none \
-  --cap-drop ALL --security-opt no-new-privileges --security-opt "seccomp=$PWD/docker/chromium-seccomp.json" \
-  --network "container:$app" --shm-size=256m --tmpfs /tmp:rw,nosuid,nodev,size=512m \
-  --tmpfs /work:rw,nosuid,nodev,size=512m,mode=700,uid=10001,gid=10001 \
-  --tmpfs /evidence:rw,nosuid,nodev,size=32m,mode=700,uid=10001,gid=10001 --env-file "$envf" \
-  -e BASE_URL=http://127.0.0.1:8080 -e HOME=/work -e CI=1 -e DEVFLOW_OP -e DEVFLOW_OP_ARGS \
-  -e DEVFLOW_OP_RESULT=/evidence/result.json \
-  -v "$PWD/.devflow/ui:/ui:ro" -w /work \
-  "mcr.microsoft.com/playwright:v${v}-noble" sleep 600 >/dev/null 2>&1
-created=1
-docker "${docker_args[@]}" start "$helper" >/dev/null 2>&1
-if docker "${docker_args[@]}" exec "$helper" bash -c \
-  'umask 077; cp -R /ui/. /work/ && npm ci --ignore-scripts --no-audit --no-fund >/dev/null && node node_modules/@playwright/test/cli.js test --config=playwright.config.ts --trace off' >/dev/null 2>&1; then
-  rc=0
-else
-  rc=$?
-fi
-# Docker's archive/cp view does not expose this live tmpfs. Read through exec,
-# while the owned helper is still running; export no native reporter/log files.
-python3 .devflow/export_operation.py "${docker_args[1]}" "$helper" "$E" "$DEVFLOW_OP" "$rc"
+set -a; . .devflow/config.env; set +a
+
+op=${DEVFLOW_OP:-}
+[[ $op =~ ^[a-z0-9][a-z0-9-]{0,40}$ ]] || { echo "DEVFLOW_OP: '$op' 要是小寫英數與 -" >&2; exit 2; }
+[[ -f .devflow/ui/ops/$op.spec.ts ]] || { echo "沒有操作腳本 .devflow/ui/ops/$op.spec.ts" >&2; exit 2; }
+export DEVFLOW_OP_ARGS=${DEVFLOW_OP_ARGS:-"{}"}
+python3 -c 'import json,os,sys; sys.exit(not isinstance(json.loads(os.environ["DEVFLOW_OP_ARGS"]), dict))' \
+  || { echo "DEVFLOW_OP_ARGS 要是 JSON 物件" >&2; exit 2; }
+v=$(grep -oE '"@playwright/test": *"[0-9]+\.[0-9]+\.[0-9]+"' .devflow/ui/package.json | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || true)
+: "${v:?pin an exact @playwright/test version (x.y.z) in .devflow/ui/package.json}"
+
+project="devflow-${DEVFLOW_APP:?}"
+net=${project}_default
+url=http://${DEVFLOW_SERVICE:?configure the deployed compose service}:${DEVFLOW_APP_PORT:?}
+
+E=.devflow/evidence/operate
+rm -rf "$E"; mkdir -p "$E" .devflow/ui/node_modules
+E=$(realpath "$E")
+envf=$(mktemp); chmod 600 "$envf"; trap 'rm -f "$envf"' EXIT
+printf '%s\n' "${DEVFLOW_OPS_ENV:-}" >"$envf"
+
+echo "operate $op -> $url"
+[[ -f .devflow/ui/package-lock.json ]] || { echo 'commit a reviewed UI package-lock.json' >&2; exit 2; }
+docker run --rm --shm-size=1g --network "$net" --env-file "$envf" \
+  -e BASE_URL="$url" -e CI=1 -e DEVFLOW_OP="$op" -e DEVFLOW_OP_ARGS -e DEVFLOW_OP_RESULT=/evidence/result.json \
+  -v "$PWD/.devflow/ui:/ui:ro" -v /ui/node_modules -v "$E:/evidence" -w /ui \
+  "mcr.microsoft.com/playwright:v${v}-noble" \
+  bash -c 'trap '\''chown -R "$(stat -c %u:%g /evidence)" /evidence'\'' EXIT
+    npm ci --no-audit --no-fund && ./node_modules/.bin/playwright test "ops/$DEVFLOW_OP.spec.ts" --trace off'
+python3 - "$E" <<'PY'
+import json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+result = json.loads((path / "result.json").read_text())
+stats = json.loads((path / "playwright-report.json").read_text())["stats"]
+if not isinstance(result, dict) or not result or not stats["expected"] or any(stats[k] for k in ("skipped", "unexpected", "flaky")):
+    sys.exit("incomplete operation report or operation result")
+PY
