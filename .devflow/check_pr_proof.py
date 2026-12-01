@@ -129,7 +129,9 @@ def main() -> int:
         _commit(repo, "feat: sneak baseline growth")
         p_grow = _run_check_sh(repo, event_name="pull_request", base_sha=seed_sha, title="feat: grow", body="ok")
         out_grow = p_grow.stdout + p_grow.stderr
-        assert p_grow.returncode != 0 and "must not add or grow exemptions" in out_grow, (
+        assert p_grow.returncode != 0 and (
+            "must not add or grow exemptions" in out_grow or "不得新增或擴增豁免條目" in out_grow
+        ), (
             f"expected baseline growth failure, got {p_grow.returncode}:\n{out_grow}"
         )
 
